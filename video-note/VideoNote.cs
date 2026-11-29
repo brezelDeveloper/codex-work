@@ -20,14 +20,22 @@ class VideoNote
 
         var player = new MediaElement { LoadedBehavior = MediaState.Manual, Stretch = Stretch.Uniform };
         const double travel = 8;
+        var exit = new Button {
+            Content = "강제 종료", MinWidth = 108, MinHeight = 44, Margin = new Thickness(24),
+            HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom
+        };
+        var scene = new Grid();
+        scene.Children.Add(player);
+        scene.Children.Add(exit);
         var window = new Window {
-            Title = "영상", Content = player, Background = Brushes.Black,
+            Title = "영상", Content = scene, Background = Brushes.Black,
             WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize,
             WindowStartupLocation = WindowStartupLocation.Manual,
             Left = -travel, Top = -travel,
             Width = SystemParameters.PrimaryScreenWidth + 2 * travel,
             Height = SystemParameters.PrimaryScreenHeight + 2 * travel
         };
+        exit.Click += delegate { window.Close(); };
         var settle = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(180) };
         settle.Tick += delegate {
             settle.Stop();
@@ -36,6 +44,12 @@ class VideoNote
         Point lastPointer = new Point(double.NaN, double.NaN);
         window.MouseMove += delegate(object sender, System.Windows.Input.MouseEventArgs e) {
             Point local = e.GetPosition(window);
+            // Keep the window still while the pointer approaches the exit button.
+            if (local.X >= window.ActualWidth - exit.ActualWidth - exit.Margin.Right - 2 * travel &&
+                local.Y >= window.ActualHeight - exit.ActualHeight - exit.Margin.Bottom - 2 * travel) {
+                settle.Stop();
+                return;
+            }
             Point screen = window.PointToScreen(local);
             if (screen == lastPointer) return;
             lastPointer = screen;
