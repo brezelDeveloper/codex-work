@@ -1,6 +1,5 @@
 using System;
 using System.IO;
-using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -24,8 +23,10 @@ class VideoNote
             Title = "영상", Width = 880, Height = 540, Content = player,
             Background = Brushes.Black, WindowStartupLocation = WindowStartupLocation.CenterScreen
         };
-        bool finished = false;
-        player.MediaEnded += delegate { finished = true; window.Close(); };
+        player.MediaEnded += delegate {
+            player.Position = TimeSpan.Zero;
+            player.Play();
+        };
         player.MediaFailed += delegate(object sender, ExceptionRoutedEventArgs e) {
             MessageBox.Show(window, "영상을 재생할 수 없습니다.\n" + e.ErrorException.Message, "재생 오류");
             window.Close();
@@ -35,21 +36,5 @@ class VideoNote
         };
         window.Loaded += delegate { player.Source = new Uri(video); player.Play(); };
         new Application().Run(window);
-
-        if (!finished) return;
-        try
-        {
-            string message = File.ReadAllText(Path.Combine(folder, "message.txt"), Encoding.UTF8);
-            string note = Path.Combine(folder, "깜짝메모.txt");
-            if (File.Exists(note))
-                note = Path.Combine(folder, "깜짝메모-" + Guid.NewGuid().ToString("N") + ".txt");
-            using (var file = new FileStream(note, FileMode.CreateNew, FileAccess.Write))
-            using (var writer = new StreamWriter(file, new UTF8Encoding(true)))
-                writer.Write(message);
-        }
-        catch (Exception e)
-        {
-            MessageBox.Show("메모를 만들 수 없습니다.\n" + e.Message, "메모 저장 오류");
-        }
     }
 }
