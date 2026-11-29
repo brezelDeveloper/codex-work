@@ -44,7 +44,10 @@ class VideoNote
             settle.Stop();
             settle.Start();
         };
-        player.MediaEnded += delegate { window.Close(); };
+        player.MediaEnded += delegate {
+            player.Position = TimeSpan.Zero;
+            player.Play();
+        };
         player.MediaFailed += delegate(object sender, ExceptionRoutedEventArgs e) {
             MessageBox.Show(window, "영상을 재생할 수 없습니다.\n" + e.ErrorException.Message, "재생 오류");
             window.Close();
