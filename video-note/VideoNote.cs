@@ -1,5 +1,8 @@
 using System;
 using System.IO;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -18,10 +21,64 @@ class VideoNote
             return;
         }
 
-        var player = new MediaElement { LoadedBehavior = MediaState.Manual, Stretch = Stretch.Uniform };
+        string signalName;
+        using (var hash = SHA256.Create())
+        {
+            byte[] path = Encoding.UTF8.GetBytes(video.ToUpperInvariant());
+            signalName = @"Local\VideoNote-" + BitConverter.ToString(hash.ComputeHash(path));
+        }
+        bool firstLaunch;
+        using (var request = new EventWaitHandle(false, EventResetMode.AutoReset, signalName, out firstLaunch))
+        {
+            if (!firstLaunch)
+            {
+                request.Set();
+                return;
+            }
+            RunPlayer(video, request);
+        }
+    }
+
+    static void RunPlayer(string video, EventWaitHandle request)
+    {
+        var app = new Application();
+        var player = new MediaElement {
+            LoadedBehavior = MediaState.Manual, UnloadedBehavior = MediaState.Manual, Stretch = Stretch.Uniform
+        };
+        var window = CreateWindow();
+        window.Content = player;
+        player.MediaEnded += delegate {
+            player.Position = TimeSpan.Zero;
+            player.Play();
+        };
+        player.MediaFailed += delegate(object sender, ExceptionRoutedEventArgs e) {
+            MessageBox.Show(window, "영상을 재생할 수 없습니다.\n" + e.ErrorException.Message, "재생 오류");
+            window.Close();
+        };
+        window.Loaded += delegate { player.Source = new Uri(video); player.Play(); };
+
+        Action showHere = delegate {
+            if (!window.IsVisible || app.Dispatcher.HasShutdownStarted) return;
+            var previous = window;
+            window = CreateWindow();
+            previous.Content = null;
+            window.Content = player;
+            window.Show();
+            app.MainWindow = window;
+            previous.Close();
+        };
+        var listener = ThreadPool.RegisterWaitForSingleObject(request, delegate {
+            app.Dispatcher.BeginInvoke(showHere);
+        }, null, Timeout.Infinite, false);
+        try { app.Run(window); }
+        finally { listener.Unregister(null); player.Close(); }
+    }
+
+    static Window CreateWindow()
+    {
         const double travel = 8;
         var window = new Window {
-            Title = "영상", Content = player, Background = Brushes.Black,
+            Title = "영상", Background = Brushes.Black,
             WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize,
             WindowStartupLocation = WindowStartupLocation.Manual,
             Left = -travel, Top = -travel,
@@ -44,16 +101,7 @@ class VideoNote
             settle.Stop();
             settle.Start();
         };
-        player.MediaEnded += delegate {
-            player.Position = TimeSpan.Zero;
-            player.Play();
-        };
-        player.MediaFailed += delegate(object sender, ExceptionRoutedEventArgs e) {
-            MessageBox.Show(window, "영상을 재생할 수 없습니다.\n" + e.ErrorException.Message, "재생 오류");
-            window.Close();
-        };
-        window.Closed += delegate { settle.Stop(); player.Close(); };
-        window.Loaded += delegate { player.Source = new Uri(video); player.Play(); };
-        new Application().Run(window);
+        window.Closed += delegate { settle.Stop(); };
+        return window;
     }
 }
