@@ -1,5 +1,7 @@
 using System;
 using System.IO;
+using System.Runtime.InteropServices;
+using System.Windows.Interop;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
@@ -15,12 +17,6 @@ class VideoNote
     {
         string folder = AppDomain.CurrentDomain.BaseDirectory;
         string video = Path.Combine(folder, "video.mp4");
-        if (!File.Exists(video))
-        {
-            MessageBox.Show("프로그램과 같은 폴더에 video.mp4를 넣어 주세요.", "영상 찾기");
-            return;
-        }
-
         string signalName;
         using (var hash = SHA256.Create())
         {
@@ -35,43 +31,157 @@ class VideoNote
                 request.Set();
                 return;
             }
+            if (!File.Exists(video))
+            {
+                MessageBox.Show("프로그램과 같은 폴더에 video.mp4를 넣어 주세요.", "영상 찾기");
+                return;
+            }
             RunPlayer(video, request);
         }
     }
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern int RegisterWindowMessage(string name);
+    [DllImport("user32.dll")]
+    static extern bool RegisterShellHookWindow(IntPtr window);
+    [DllImport("user32.dll")]
+    static extern bool DeregisterShellHookWindow(IntPtr window);
+
+    enum Phase { Intro, Choice, Ambient, Burst, Finale }
+    readonly Window window = CreateWindow();
+    readonly MediaElement player = new MediaElement {
+        LoadedBehavior = MediaState.Manual, UnloadedBehavior = MediaState.Manual, Stretch = Stretch.Uniform
+    };
+    readonly DispatcherTimer timer = new DispatcherTimer();
+    readonly Random random = new Random();
+    Phase phase;
+    int remaining;
+    bool clipPlaying;
+    HwndSource source;
+    int shellMessage;
+
     static void RunPlayer(string video, EventWaitHandle request)
     {
         var app = new Application();
-        var player = new MediaElement {
-            LoadedBehavior = MediaState.Manual, UnloadedBehavior = MediaState.Manual, Stretch = Stretch.Uniform
+        var show = new VideoNote();
+        show.window.Content = show.player;
+        show.player.MediaEnded += delegate { show.VideoEnded(); };
+        show.player.MediaFailed += delegate(object sender, ExceptionRoutedEventArgs e) {
+            show.timer.Stop();
+            MessageBox.Show(show.window, "영상을 재생할 수 없습니다.\n" + e.ErrorException.Message, "재생 오류");
+            show.window.Close();
         };
-        var window = CreateWindow();
-        window.Content = player;
-        player.MediaEnded += delegate {
-            player.Position = TimeSpan.Zero;
-            player.Play();
-        };
-        player.MediaFailed += delegate(object sender, ExceptionRoutedEventArgs e) {
-            MessageBox.Show(window, "영상을 재생할 수 없습니다.\n" + e.ErrorException.Message, "재생 오류");
-            window.Close();
-        };
-        window.Loaded += delegate { player.Source = new Uri(video); player.Play(); };
-
-        Action showHere = delegate {
-            if (!window.IsVisible || app.Dispatcher.HasShutdownStarted) return;
-            var previous = window;
-            window = CreateWindow();
-            previous.Content = null;
-            window.Content = player;
-            window.Show();
-            app.MainWindow = window;
-            previous.Close();
-        };
+        show.timer.Tick += delegate { show.OnTimer(); };
+        show.window.Loaded += delegate { show.player.Source = new Uri(video); show.player.Play(); };
+        show.window.Closing += delegate { show.timer.Stop(); show.StopListening(); show.player.Close(); };
         var listener = ThreadPool.RegisterWaitForSingleObject(request, delegate {
-            app.Dispatcher.BeginInvoke(showHere);
-        }, null, Timeout.Infinite, false);
-        try { app.Run(window); }
-        finally { listener.Unregister(null); player.Close(); }
+            app.Dispatcher.BeginInvoke(new Action(app.Shutdown));
+        }, null, Timeout.Infinite, true);
+        try { app.Run(show.window); }
+        finally { listener.Unregister(null); }
+    }
+
+    void VideoEnded()
+    {
+        if (phase == Phase.Finale) { window.Close(); return; }
+        if (phase != Phase.Intro) return;
+        phase = Phase.Choice;
+        var panel = new StackPanel {
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
+        };
+        panel.Children.Add(new TextBlock {
+            Text = "새 창을 열거나 기다리면 랩 효과음이 나고, 마지막에 영상이 한 번 더 재생됩니다.\n언제든 같은 파일을 다시 실행하면 종료됩니다.",
+            Foreground = Brushes.White, TextWrapping = TextWrapping.Wrap, MaxWidth = 460, Margin = new Thickness(12)
+        });
+        var start = new Button { Content = "효과음 모드 시작", Padding = new Thickness(10) };
+        var quit = new Button { Content = "끝내기", Padding = new Thickness(10) };
+        start.Click += delegate { StartAmbient(); };
+        quit.Click += delegate { window.Close(); };
+        panel.Children.Add(start);
+        panel.Children.Add(quit);
+        window.Content = panel;
+    }
+
+    void StartAmbient()
+    {
+        var handle = new WindowInteropHelper(window).Handle;
+        source = HwndSource.FromHwnd(handle);
+        shellMessage = RegisterWindowMessage("SHELLHOOK");
+        if (shellMessage == 0 || !RegisterShellHookWindow(handle)) {
+            source = null;
+            MessageBox.Show(window, "새 창 알림을 받을 수 없어 효과음 모드를 종료합니다.", "우사기");
+            window.Close();
+            return;
+        }
+        source.AddHook(WindowEvent);
+        phase = Phase.Ambient;
+        remaining = random.Next(3, 6);
+        window.Title = "우사기 효과음 · 같은 파일을 다시 실행하면 종료";
+        window.WindowState = WindowState.Minimized;
+        window.Content = new TextBlock {
+            Text = window.Title, Foreground = Brushes.White,
+            VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center
+        };
+        Schedule(random.Next(4000, 9001));
+    }
+
+    IntPtr WindowEvent(IntPtr hwnd, int message, IntPtr kind, IntPtr target, ref bool handled)
+    {
+        const int WindowCreated = 1;
+        if (message == shellMessage && kind.ToInt64() == WindowCreated && target != hwnd &&
+            phase == Phase.Ambient && !clipPlaying)
+            PlayClip();
+        return IntPtr.Zero;
+    }
+
+    void StopListening()
+    {
+        if (source == null) return;
+        DeregisterShellHookWindow(source.Handle);
+        source.RemoveHook(WindowEvent);
+        source = null;
+    }
+
+    void Schedule(int milliseconds)
+    {
+        timer.Stop();
+        timer.Interval = TimeSpan.FromMilliseconds(milliseconds);
+        timer.Start();
+    }
+
+    void PlayClip()
+    {
+        int length = phase == Phase.Burst ? 550 : 900;
+        double duration = player.NaturalDuration.HasTimeSpan ? player.NaturalDuration.TimeSpan.TotalMilliseconds : 0;
+        player.Position = TimeSpan.FromMilliseconds(random.NextDouble() * Math.Max(0, duration - length - 100));
+        player.Volume = 0.3;
+        clipPlaying = true;
+        player.Play();
+        Schedule(length);
+    }
+
+    void OnTimer()
+    {
+        timer.Stop();
+        if (!clipPlaying) { PlayClip(); return; }
+        player.Pause();
+        clipPlaying = false;
+        if (--remaining == 0) {
+            if (phase == Phase.Burst) {
+                phase = Phase.Finale;
+                window.Content = player;
+                window.Title = "영상";
+                window.WindowState = WindowState.Normal;
+                player.Position = TimeSpan.Zero;
+                player.Volume = 0.5;
+                player.Play();
+                return;
+            }
+            StopListening();
+            phase = Phase.Burst;
+            remaining = 5;
+        }
+        Schedule(phase == Phase.Burst ? 140 : random.Next(4000, 9001));
     }
 
     static Window CreateWindow()
